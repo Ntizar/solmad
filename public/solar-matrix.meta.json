@@ -1,15 +1,15 @@
 {
   "version": 1,
-  "date": "2026-11-26",
-  "generatedAt": "2026-11-26T03:07:24.106Z",
+  "date": "2026-11-27",
+  "generatedAt": "2026-11-27T03:07:37.212Z",
   "stepMinutes": 30,
   "slotCount": 48,
   "terraces": 6202,
   "discarded": 0,
   "tz": "Europe/Madrid",
   "stats": {
-    "shadePct": 28,
-    "sunPct": 11.6,
+    "shadePct": 28.1,
+    "sunPct": 11.5,
     "nightPct": 60.4,
     "pendingPct": 0
   },
