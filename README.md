@@ -163,15 +163,36 @@ Para sacar el token: GitHub → Settings → Developer settings → Personal acc
 
 ## Como calcula el sol
 
-Hay dos caminos, y el primero es el que ve casi todo el mundo:
+Hay **un solo motor** y dos formas de servirlo: la matriz del día (instantánea) y el cálculo en vivo (al minuto). Las dos preguntan lo mismo y responden lo mismo.
 
-**1. Matriz solar precalculada (instantáneo).** Cada noche, un script (y la GitHub Action `precompute-solar`) calcula el estado **sol / sombra / noche** de **las 6.202 terrazas** en las **48 franjas de 30 minutos** del día, cruzando la posición del sol (SunCalc) con los **464.500 edificios oficiales** del Ayto. El resultado se empaqueta en **2 bits por franja** → un fichero de **97 KB** (`public/solar-matrix.bin`). El navegador lo descarga en **~2 ms** y colorea el mapa entero con un *lookup* O(1): sin raycasting, sin edificios, sin esperas y sin depender de ninguna API externa.
+**1. Matriz solar precalculada (instantáneo).** Cada noche, un script (y la GitHub Action `precompute-solar`) calcula el estado **sol / sombra / noche** de **las 6.202 terrazas** en las **48 franjas de 30 minutos** del día, cruzando la posición del sol con los **464.500 edificios oficiales** del Ayto. El resultado se empaqueta en **2 bits por franja** → un fichero de **97 KB** (`public/solar-matrix.bin`). El navegador lo descarga en **~2 ms** y colorea el mapa entero con un *lookup* O(1): sin raycasting, sin edificios, sin esperas y sin depender de ninguna API externa.
 
-**2. Motor en vivo (punto exacto).** Cuando hace falta precisión al minuto o un punto arbitrario (tu ubicación, un bar en concreto), el Web Worker indexa las fachadas de los edificios oficiales de la zona en un grid y traza rayos hacia el sol. Estados: `0=sombra · 1=sol · 2=noche · 3=pendiente`.
+**2. Motor en vivo (punto exacto).** Cuando hace falta precisión al minuto o un punto arbitrario (tu ubicación, un bar en concreto), el Web Worker indexa las fachadas de los edificios oficiales de la zona y traza un rayo hacia el sol. Está en `src/lib/solar/` y se sirve por `src/workers/shadows.worker.ts`.
+
+El motor es único y sus reglas son fijas:
+
+- **Estados de texto**: `sol · sombra · noche · sin-datos`. Si no hay edificios cargados alrededor, el estado es `sin-datos`; **nunca se devuelve `sol` por falta de datos** (antes, un tile que faltaba se convertía en sol falso).
+- **El rayo dura lo que dura la sombra**: `altura_máxima / tan(altitud del sol)`, hasta 4 km. No hay un corte fijo a 380 m.
+- **La pared propia no tapa**: se descartan las intersecciones a menos de 0,6 m, así que una terraza apoyada en su fachada no queda en sombra por su propio muro.
+- **Nada de `getHours()`**: toda la entrada es UTC y la zona horaria se resuelve con `Europe/Madrid`. Es lo que evita el desplazamiento de 2 h al cambiar la hora.
 
 Los datos de edificios **ya no se piden a Overpass en vivo**: se sirven desde un tileset estático propio, lo que elimina rate limits, timeouts y cuelgues de Safari, y da alturas oficiales en toda la ciudad.
 
 Traduccion humana: intenta responder si vas a estar al solecito o en modo bufanda interior.
+
+### Un motor, no cinco (por que esto esta escrito aqui)
+
+Hasta diciembre de 2026 convivían cinco caminos distintos para decidir sol/sombra: el rayo del worker, el rayo por huella, la matriz del día, una **heurística de fachada** y una caché de estados. Se midió sobre las terrazas reales y **la heurística discrepaba del rayo en el 47 % de los casos**: el mapa decía una cosa y la ficha de la terraza otra. Además la caché guardaba el estado con la clave `q|<terraza>|<franja>`, **sin fecha**: como el **48,5 % de las terrazas cambia de estado entre diciembre y junio a la misma hora**, los estados de una estación se pintaban en la contraria.
+
+Ahora los nombres antiguos (`facadeStateFor`, `facadeQuickFor`, `heuristicFor`, `quickFor`, `ribbonFor`) siguen existiendo por compatibilidad, pero **todos son la misma llamada al mismo `SolarModel`**, y la caché lleva motor + día de Madrid + terraza + franja. `npm run test:motor` lo comprueba: cañón de 20 m (el sol entra a atan(18/10) = 60,95°, verificado en los tránsitos de junio, marzo y diciembre), plaza cerrada, terraza pegada a su fachada, y los tres nombres antiguos devolviendo el mismo byte.
+
+### Verificación
+
+```bash
+npm run test:motor        # geometría, astronomía y coherencia (contra el worker real)
+npm run verify:matrix     # la matriz versionada cuadra con lo que espera el cliente
+npm run verificar:web -- https://solmad.vercel.app
+```
 
 ---
 

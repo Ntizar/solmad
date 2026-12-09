@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-09 — Un solo motor de sol: se acaban los cinco caminos
+
+El modelo no fallaba en la física: fallaba en que había cinco respuestas distintas para la misma pregunta.
+
+### El diagnóstico (medido sobre las 6.202 terrazas reales, 13:00 del 9-dic)
+- **Cuatro caminos contradictorios**: matriz precalculada, rayo por huella, rayo del worker y **heurística de fachada**. Los tres rayos coinciden al 100 % entre sí; la heurística **discrepa en el 47 % de las terrazas**. El mapa decía una cosa y la ficha de la terraza otra.
+- **Caché sin fecha**: `localStorage["solmad:quickSun:v1"]` guardaba el estado con la clave `q|<terraza>|<franja>`, sin día ni versión, y se pintaba **por encima de la matriz**. Como el **48,5 % de las terrazas cambia de estado entre el 9-dic y el 21-jun a la misma hora**, los estados de una estación se veían en la contraria.
+- **Caché en el servidor**: `data/sun-cache.json` (4.292 filas, de mayo) se servía por `/api/sun-cache` **antes de calcular**. Estaba llena de respuestas de la heurística; el endpoint además permitía escribir en el repo con un token.
+
+### Cambiado
+- **`src/lib/solar/`**: motor nuevo (`solar.ts` NOAA, `geom.ts` índice de muros y rayo, `model.ts` `SolarModel`) sin dependencias. Estados de texto `sol · sombra · noche · sin-datos`; `sin-datos` nunca es `sol`. Rayo de `altura_max / tan(altitud)` hasta 4 km en vez de 380 m fijos. Se descartan intersecciones a menos de 0,6 m (la pared propia ya no tapa). Cero `getHours()`: todo entra en UTC y la zona se resuelve con `Europe/Madrid`.
+- **`shadows.worker.ts` reescrito**: los 11 métodos que usa la app siguen existiendo con su nombre, pero **todos son la misma llamada al mismo motor**. El bundle del worker baja a 13,8 KB y desaparece la heurística (`facadeLitAt`, `nearestSegment`, `FACADE_SEARCH_M`): 0 apariciones en `dist/`.
+- **Caché local v2**: clave `rayo-v2|<día de Madrid>|<terraza>|<franja>`, se purga al cambiar de día y de versión de motor. `sunCacheKey` deja de usar la hora del visitante.
+- **Fuera la caché del servidor**: se elimina `api/sun-cache.ts`, `data/sun-cache.json` y las llamadas del cliente. El estado de una terraza se calcula; si no hay motor, no hay color.
+- **Matriz regenerada** con el motor nuevo: 27,6 % sombra · 9,9 % sol · 62,5 % noche · **0 % pendiente** (antes 26,8 / 10,7 / 62,5).
+- **`npm run test:motor`**: 14 comprobaciones contra el worker real —tránsito (26,74° vs 26,74° esperado), azimut 180°, cañón de 20 m que abre a atan(18/10) = 60,95° (junio sí, marzo y diciembre no), plaza cerrada, terraza pegada a su fachada, terrazas reales del Centro y los tres nombres antiguos devolviendo el mismo byte.
+- **`verificar-web.py`**: encuentra Chrome también en `CHROME_PATH` y en `~/.local/share/chrome-headless-shell` (antes sólo buscaba rutas de sistema y fallaba en la VM).
+
 ## 2026-09-15 — SolMAD instantáneo: matriz solar precalculada y edificios oficiales
 
 El mapa ya no espera a nada para decirte dónde hay sol.
