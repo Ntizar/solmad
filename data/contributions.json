@@ -1111,5 +1111,14 @@
     "sunTo": "23:00",
     "comment": "que manera mas rara de enviar aportes xD",
     "createdAt": "2026-05-10T21:25:02.664Z"
+  },
+  {
+    "id": "1796828628938-gdkvoz",
+    "terraceId": 4784,
+    "terraceName": "BAR EL MINUTO",
+    "contributorName": "Jorge",
+    "beerBrand": "Estrella Galicia",
+    "price": 3,
+    "createdAt": "2026-12-09T15:03:48.938Z"
   }
 ]
