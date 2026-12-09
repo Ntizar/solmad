@@ -19,7 +19,8 @@
     "build": "npm run prepare:data && npm run precompute:sun && (npm run precompute:matrix || echo 'aviso: matriz solar no regenerada, se usa la versionada') && tsc -b && vite build",
     "preview": "vite preview",
     "test:motor": "node scripts/verificar-motor.mjs",
-    "reparar:huellas": "node scripts/reparar-huellas.mjs"
+    "reparar:huellas": "node scripts/reparar-huellas.mjs",
+    "verificar:coherencia": "node scripts/verificar-coherencia.mjs"
   },
   "dependencies": {
     "@vercel/node": "^3.2.26",

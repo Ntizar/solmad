@@ -191,6 +191,7 @@ Ahora los nombres antiguos (`facadeStateFor`, `facadeQuickFor`, `heuristicFor`, 
 ```bash
 npm run test:motor        # geometría, astronomía y coherencia (contra el worker real)
 npm run verify:matrix     # la matriz versionada cuadra con lo que espera el cliente
+npm run verificar:coherencia  # mapa (matriz) y ficha (motor en vivo) dicen lo mismo: 99,71 %
 npm run verificar:web -- https://solmad.vercel.app
 ```
 
