@@ -24,6 +24,13 @@ El modelo no fallaba en la física: fallaba en que había cinco respuestas disti
 - **`verificar:web` arranca en la VM**: detecta `chrome-headless-shell` (al que no se le puede pasar `--headless=new`) y acepta `CHROME_PATH`.
 
 
+### Menos dibujo, más rápido (mismo día)
+
+- **Fuera las sombras de edificio.** Proyectar 1.400 (350 en móvil) polígonos con alfa en cada `moveend` era el trabajo más caro de la vista y no aportaba a la pregunta de la app. Se elimina la capa entera (`src/lib/shadowCanvas.ts`).
+- **La marca de suelo, en canvas.** Las huellas de terraza pasan de hasta 400 `L.polygon` con manejador de click a **un canvas con cuatro grupos por estado** (una pasada de relleno por color): medido **2,6 ms** por vista con 1.752 vértices, frente a los 1.500 ms que costaba la capa de sombras.
+- **Edificios fuera del camino crítico.** La carga de teselas y el reindexado del motor esperan 900 ms a que el mapa esté pintado: la matriz ya colorea las 6.202 terrazas sin ellos.
+
+
 ## 2026-09-15 — SolMAD instantáneo: matriz solar precalculada y edificios oficiales
 
 El mapa ya no espera a nada para decirte dónde hay sol.
