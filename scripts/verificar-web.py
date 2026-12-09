@@ -197,14 +197,21 @@ def main():
     # (en Windows los hijos sobreviven y el puerto se reutiliza).
     puerto = 9300 + (os.getpid() % 400)
     perfil = os.path.join(os.environ.get("TEMP", "/tmp"), f"solmad-verifica-{os.getpid()}")
+    # chrome-headless-shell ya es headless y no acepta --headless=new: se le pasa
+    # sin ese flag (si no, arranca y muere sin abrir el puerto CDP).
+    es_shell = "headless_shell" in os.path.basename(chrome) or "headless-shell" in os.path.basename(chrome)
+    flags = [chrome]
+    if not es_shell:
+        flags.append("--headless=new")
+    flags += [
+        f"--remote-debugging-port={puerto}",
+        f"--user-data-dir={perfil}", "--no-first-run", "--no-default-browser-check",
+        "--remote-allow-origins=*", "--disable-extensions", "--disable-gpu",
+        "--disable-background-networking", "--window-size=1280,900",
+        "--hide-scrollbars", "about:blank",
+    ]
     proc = subprocess.Popen(
-        [
-            chrome, "--headless=new", f"--remote-debugging-port={puerto}",
-            f"--user-data-dir={perfil}", "--no-first-run", "--no-default-browser-check",
-            "--remote-allow-origins=*", "--disable-extensions",
-            "--disable-background-networking", "--window-size=1280,900",
-            "--hide-scrollbars", "about:blank",
-        ],
+        flags,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )

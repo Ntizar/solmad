@@ -18,6 +18,12 @@ El modelo no fallaba en la física: fallaba en que había cinco respuestas disti
 - **`npm run test:motor`**: 14 comprobaciones contra el worker real —tránsito (26,74° vs 26,74° esperado), azimut 180°, cañón de 20 m que abre a atan(18/10) = 60,95° (junio sí, marzo y diciembre no), plaza cerrada, terraza pegada a su fachada, terrazas reales del Centro y los tres nombres antiguos devolviendo el mismo byte.
 - **`verificar-web.py`**: encuentra Chrome también en `CHROME_PATH` y en `~/.local/share/chrome-headless-shell` (antes sólo buscaba rutas de sistema y fallaba en la VM).
 
+### Reparación de huellas (mismo día)
+
+- **`npm run reparar:huellas`** (`scripts/reparar-huellas.mjs`): mueve **sólo la muestra culpable** cuando cae dentro de una huella de edificio —paso de 0,25 m, máximo 2,5 m, 24 direcciones, empezando por la que se aleja del edificio—. Medido: **1.363 muestras dentro en 790 terrazas**; movidas **1.197** (mediana 0,75 m, p90 2,00 m) y **166 sin salida** en 2,5 m. Resultado: de **790 terrazas con alguna muestra dentro (12,8 %) a 111 (1,8 %)**, y de 3 con todas dentro a 2. La matriz del día no cambia (0,75 m no mueve el estado a franjas de 30 min), pero esas terrazas pasan a decidirse con 4 puntos en vez de con 1-3.
+- **`verificar:web` arranca en la VM**: detecta `chrome-headless-shell` (al que no se le puede pasar `--headless=new`) y acepta `CHROME_PATH`.
+
+
 ## 2026-09-15 — SolMAD instantáneo: matriz solar precalculada y edificios oficiales
 
 El mapa ya no espera a nada para decirte dónde hay sol.
