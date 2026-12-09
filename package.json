@@ -17,7 +17,8 @@
     "datos:todo": "npm run datos:edificios && npm run prepare:data && npm run prepare:huellas && npm run precompute:sun && npm run precompute:matrix",
     "dev": "npm run prepare:data && npm run prepare:huellas && npm run precompute:sun && vite",
     "build": "npm run prepare:data && npm run precompute:sun && (npm run precompute:matrix || echo 'aviso: matriz solar no regenerada, se usa la versionada') && tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:motor": "node scripts/verificar-motor.mjs"
   },
   "dependencies": {
     "@vercel/node": "^3.2.26",

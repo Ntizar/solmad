@@ -27,12 +27,15 @@ import urllib.parse
 import urllib.request
 
 CHROME_CANDIDATOS = [
+    os.environ.get("CHROME_PATH", ""),
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     "/usr/bin/google-chrome",
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
+    os.path.expanduser("~/.local/share/chrome-headless-shell/chrome-headless-shell-linux64/chrome-headless-shell"),
+    os.path.expanduser("~/.local/bin/google-chrome"),
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ]
 

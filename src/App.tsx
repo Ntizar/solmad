@@ -13,12 +13,12 @@ import { SunCounterBadge } from './components/SunCounterBadge';
 import { useAppStore } from './store/useAppStore';
 import { loadTerrazas } from './lib/terrazas';
 import { loadHuellas } from './lib/huellas';
-import { loadSolarMatrix, statesForTerrazas, type SolarMatrix } from './lib/solarMatrix';
+import { loadSolarMatrix, madridMinutes, statesForTerrazas, type SolarMatrix } from './lib/solarMatrix';
 import { fetchBuildings } from './lib/buildings';
 import { enrichBuildingsAlturas } from './lib/buildings';
 import { shadowsApi } from './workers/shadowsClient';
 import type { Terraza } from './lib/types';
-import { fetchRemoteSunCache, getLocalSunCache, saveRemoteSunCache, setLocalSunCache, type CachedSunState } from './lib/sunCache';
+import { getLocalSunCache, setLocalSunCache, type CachedSunState } from './lib/sunCache';
 
 const GEO_CACHE_KEY = 'solmad:userLocation:v1';
 const QUICK_LIMIT = 220;
@@ -31,23 +31,31 @@ function dist2(a: { lat: number; lng: number }, b: { lat: number; lng: number })
 }
 
 function sunCacheKey(terrazaId: number, date: Date) {
-  const d = new Date(date);
-  const mins = d.getHours() * 60 + d.getMinutes();
-  const rounded = Math.round(mins / 15) * 15;
-  const day = Math.floor((Date.UTC(2000, d.getMonth(), d.getDate()) - Date.UTC(2000, 0, 0)) / 86_400_000);
-  return `facade-v1|${terrazaId}|${day}|${rounded}`;
+  // La versión del motor va en la clave: los aciertos de la heurística vieja
+  // (`facade-v1`) no se vuelven a leer nunca, ni en localStorage ni en el servidor.
+  const mins = Math.round(madridMinutes(date) / 15) * 15;
+  return `${MOTOR_VERSION}|${diaMadrid(date)}|${terrazaId}|${mins}`;
 }
 
-// ---- Quick cache persistente por slot horario (días casi idénticos) ----
-// El sol se mueve ~1° al día. Para el mismo "HH:MM" (slot de 30 min), el estado
-// sol/sombra de una terraza apenas cambia entre días cercanos. Guardamos en
-// localStorage el resultado del quick por slot para que, al cambiar de hora o
-// de día, aparezca al instante sin recalcular todo el raycast.
-const QUICK_CACHE_KEY = 'solmad:quickSun:v1';
+// ---- Caché local de estados, atada al DÍA CONCRETO y a la versión del motor ----
+// Antes la clave era `q|<terraza>|<franja>`: sin día, sin año y sin versión. Un
+// estado calculado en enero se pintaba en julio y, medido, el 48 % de las
+// terrazas cambia de estado entre el 9-dic y el 21-jun a la misma hora. Ahora la
+// clave lleva la fecha de Madrid y la versión del motor: si algo cambia, la caché
+// vieja deja de leerse en vez de mentir.
+const QUICK_CACHE_KEY = 'solmad:quickSun:v2';
 const QUICK_SLOT_MIN = 30;
+const MOTOR_VERSION = 'rayo-v2';
+
+/** YYYY-MM-DD en hora de Madrid (no la del visitante). */
+function diaMadrid(date: Date): string {
+  const mins = madridMinutes(date);
+  const d = new Date(date.getTime() + mins * 60000);
+  return d.toISOString().slice(0, 10);
+}
 
 function quickSlotIndex(date: Date): number {
-  const mins = date.getHours() * 60 + date.getMinutes();
+  const mins = madridMinutes(date);
   return Math.min(47, Math.round(mins / QUICK_SLOT_MIN));
 }
 function readQuickCache(): Record<string, number> {
@@ -58,15 +66,20 @@ function readQuickCache(): Record<string, number> {
 }
 function writeQuickCache(map: Record<string, number>) {
   try {
-    // Mantener acotado
+    const hoy = diaMadrid(new Date());
+    // Tirar los días anteriores: la caché sólo sirve para hoy.
+    for (const k of Object.keys(map)) {
+      const partes = k.split('|');
+      if (partes[1] !== hoy) delete map[k];
+    }
     const keys = Object.keys(map);
     if (keys.length > 6000) { for (const k of keys.slice(0, 1000)) delete map[k]; }
     localStorage.setItem(QUICK_CACHE_KEY, JSON.stringify(map));
   } catch { /* quota */ }
 }
-/** clave del quick por slot (independiente del día => reutiliza entre días) */
-function quickCacheKey(terrazaId: number, slot: number) {
-  return `q|${terrazaId}|${slot}`;
+/** clave del quick: motor + día + terraza + franja */
+function quickCacheKey(terrazaId: number, date: Date) {
+  return `${MOTOR_VERSION}|${diaMadrid(date)}|${terrazaId}|${quickSlotIndex(date)}`;
 }
 
 function toCachedSunState(id: number, key: string, state: CachedSunState | any): CachedSunState {
@@ -336,14 +349,13 @@ export function App() {
     if (quickDebRef.current) clearTimeout(quickDebRef.current);
     quickDebRef.current = window.setTimeout(async () => {
       const api = shadowsApi();
-      const slot = quickSlotIndex(selectedDate);
       const qCache = readQuickCache();
-      // 1) Respuesta inmediata: estados cacheados por slot (días casi iguales).
+      // 1) Respuesta inmediata: estados cacheados para HOY (día + versión + franja).
       const cachedU = new Uint8Array(targets.length);
       cachedU.fill(255);
       let cachedCount = 0;
       targets.forEach((t, index) => {
-        const v = qCache[quickCacheKey(t.id, slot)];
+        const v = qCache[quickCacheKey(t.id, selectedDate)];
         if (v !== undefined) { cachedU[index] = v; cachedCount++; }
       });
       // Buffer sobre terrazas (pintado incrementalmente).
@@ -379,7 +391,7 @@ export function App() {
           const g = terrazas.findIndex((x) => x.id === t.id);
           if (g < 0) return;
           u0[g] = partial[index];
-          qCache[quickCacheKey(t.id, slot)] = partial[index];
+          qCache[quickCacheKey(t.id, selectedDate)] = partial[index];
         });
         writeQuickCache(qCache);
         setQuickSun(u0);
@@ -406,17 +418,11 @@ export function App() {
       }
       setSolarProgress({ phase: 'solar', done: cachedEntries.length, total: targets.length, message: 'Ajustando terrazas visibles' });
       if (cachedEntries.length) mergeSunStates(cachedEntries);
-      if (missing.length) {
-        const remoteRows = await fetchRemoteSunCache(missing.map((t) => sunCacheKey(t.id, selectedDate)));
-        if (seq !== fullSeqRef.current) return;
-        if (remoteRows.length) {
-          const remoteIds = new Set(remoteRows.map((row) => row.id));
-          remoteRows.forEach(setLocalSunCache);
-          setSunStateCacheEntries(remoteRows.map((row) => [row.key, row]));
-          mergeSunStates(remoteRows.map((row) => [row.id, row]));
-          missing.splice(0, missing.length, ...missing.filter((t) => !remoteIds.has(t.id)));
-        }
-      }
+      // Ojo: aquí había una caché EN EL SERVIDOR (`data/sun-cache.json`, escrita
+      // por /api/sun-cache vía GitHub) que se servía antes de calcular. Estaba
+      // llena de respuestas de la heurística de fachada y de mayo: se contestaba
+      // con una estimación vieja en vez de calcular. Eliminada: el estado de una
+      // terraza se calcula con el motor, y si no hay motor, no hay color.
       if (missing.length === 0) {
         setSolarProgress({ phase: 'idle', done: targets.length, total: targets.length, message: '' });
         return;
@@ -437,7 +443,6 @@ export function App() {
       });
       setSunStateCacheEntries(cacheRows.map((row) => [row.key, row]));
       mergeSunStates(entries);
-      saveRemoteSunCache(cacheRows.slice(0, 20));
       setSolarProgress({ phase: 'idle', done: targets.length, total: targets.length, message: '' });
     }, 260);
     return () => { if (fullDebRef.current) clearTimeout(fullDebRef.current); };
@@ -486,7 +491,6 @@ export function App() {
           setLocalSunCache(row);
           setSunStateCacheEntries([[stateKey, row]]);
           mergeSunStates([[terraza.id, row]]);
-          saveRemoteSunCache([row]);
         }
         const ribbon = await shadowsApi().ribbonFor(terraza, selectedDate.toISOString());
         if (seq !== selectedSeqRef.current) return;

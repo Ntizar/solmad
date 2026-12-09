@@ -33,20 +33,3 @@ export function setLocalSunCache(row: CachedSunState) {
   map.set(row.key, row);
   writeLocal(map);
 }
-
-export async function fetchRemoteSunCache(keys: string[]) {
-  if (keys.length === 0) return [];
-  const res = await fetch(`/api/sun-cache?keys=${encodeURIComponent(keys.join(','))}`);
-  if (!res.ok) return [];
-  const data = await res.json().catch(() => ({}));
-  return Array.isArray(data.rows) ? data.rows as CachedSunState[] : [];
-}
-
-export async function saveRemoteSunCache(rows: CachedSunState[]) {
-  if (rows.length === 0) return;
-  await fetch('/api/sun-cache', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ rows })
-  }).catch(() => undefined);
-}
