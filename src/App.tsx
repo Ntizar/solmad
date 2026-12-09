@@ -17,7 +17,7 @@ import { loadSolarMatrix, madridMinutes, statesForTerrazas, type SolarMatrix } f
 import { fetchBuildings } from './lib/buildings';
 import { enrichBuildingsAlturas } from './lib/buildings';
 import { shadowsApi } from './workers/shadowsClient';
-import type { Terraza } from './lib/types';
+import type { BuildingPoly, Terraza } from './lib/types';
 import { getLocalSunCache, setLocalSunCache, type CachedSunState } from './lib/sunCache';
 
 const GEO_CACHE_KEY = 'solmad:userLocation:v1';
@@ -269,6 +269,25 @@ export function App() {
     let fuenteEstatica = false;
     (async () => {
       const api = shadowsApi();
+      // Reindexado con coalescencia: el motor reconstruye su índice de muros
+      // entero en cada llamada, así que conviene hacerlo pocas veces y con el
+      // máximo de edificios, no una por tile.
+      let pendiente: BuildingPoly[] | null = null;
+      let flushTimer = 0;
+      const flush = () => {
+        flushTimer = 0;
+        if (!pendiente || seq !== buildingSeqRef.current) return;
+        const snapshot = pendiente;
+        pendiente = null;
+        partialQueue = partialQueue
+          .then(async () => {
+            if (seq !== buildingSeqRef.current) return;
+            await api.setBuildings(snapshot, originLng, originLat);
+            if (seq !== buildingSeqRef.current) return;
+            setBuildings(snapshot);
+          })
+          .catch((err) => console.warn('[solmad] No se pudo reindexar edificios:', err));
+      };
       try {
         const fetched = await fetchBuildings([south, west, north, east], {
           signal: cancelToken,
@@ -278,17 +297,17 @@ export function App() {
             setSolarProgress({ phase: 'buildings', done, total, message: 'Cargando edificios cercanos' });
           },
           onPartial: (partial) => {
-            const snapshot = partial.slice();
-            partialQueue = partialQueue.then(async () => {
-              if (seq !== buildingSeqRef.current) return;
-              // Reindexa con lo que haya hasta ahora; el quick effect refresca fachada.
-              await api.setBuildings(snapshot, originLng, originLat);
-              if (seq !== buildingSeqRef.current) return;
-              setBuildings(snapshot);
-            }).catch((err) => console.warn('[solmad] No se pudo reindexar edificios:', err));
+            // Se guarda SÓLO la última foto y se reindexa como mucho cada 600 ms.
+            // Antes se hacía una vez por tile: abrir el mapa en zoom ciudad
+            // reconstruía el índice del motor (y repintaba las sombras) 16 veces
+            // seguidas, y ahí se iba el frame.
+            pendiente = partial.slice();
+            if (!flushTimer) flushTimer = window.setTimeout(flush, 600);
           }
         });
         if (seq !== buildingSeqRef.current) return;
+        if (flushTimer) { window.clearTimeout(flushTimer); flushTimer = 0; }
+        flush();
         await partialQueue;
         if (seq !== buildingSeqRef.current) return;
         // Enriquece alturas con datos oficiales del Ayto. (CC BY 4.0), no bloqueante:

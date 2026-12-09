@@ -105,6 +105,7 @@ export class ShadowCanvasLayer extends L.Layer {
     const oy = origen.y + this.topLeft.y;
     const PI = Math.PI;
 
+    const t1 = performance.now();
     ctx.beginPath();
     for (const ring of this.rings) {
       let primero = true;
@@ -116,9 +117,17 @@ export class ShadowCanvasLayer extends L.Layer {
       }
       ctx.closePath();
     }
+    const t2 = performance.now();
     ctx.fillStyle = this.style.fill;
     // nonzero: los solapes suman área, no se anulan (evenodd abriría agujeros).
     ctx.fill('nonzero');
-    (window as unknown as { __shadowMs?: number }).__shadowMs = +(performance.now() - t0).toFixed(2);
+    const t3 = performance.now();
+    (window as unknown as { __shadowMs?: number }).__shadowMs = +(t3 - t0).toFixed(2);
+    (window as unknown as { __shadowPartes?: unknown }).__shadowPartes = {
+      anillos: this.rings.length,
+      vertices: this.rings.reduce((a, r) => a + r.length, 0),
+      trazado: +(t2 - t1).toFixed(2),
+      relleno: +(t3 - t2).toFixed(2)
+    };
   };
 }
