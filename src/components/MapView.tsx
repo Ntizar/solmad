@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
+import { ShadowCanvasLayer } from '../lib/shadowCanvas';
 import SunCalc from 'suncalc';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet.markercluster';
@@ -36,7 +37,7 @@ function ringTouchesBounds(ring: BuildingPoly['ring'], bounds: L.LatLngBounds) {
   return ring.some(([lng, lat]) => bounds.contains([lat, lng]));
 }
 
-function shadowLatLngs(building: BuildingPoly, azDeg: number, altDeg: number): L.LatLngExpression[] | null {
+function shadowLatLngs(building: BuildingPoly, azDeg: number, altDeg: number): [number, number][] | null {
   if (altDeg <= 1) return null;
   const ring = building.ring;
   if (ring.length < 3) return null;
@@ -50,8 +51,8 @@ function shadowLatLngs(building: BuildingPoly, azDeg: number, altDeg: number): L
   const dLat = northM / M_PER_DEG_LAT;
   const dLng = eastM / mPerDegLng(meanLat);
 
-  const base = ring.map(([lng, lat]) => [lat, lng] as L.LatLngExpression);
-  const shifted = ring.map(([lng, lat]) => [lat + dLat, lng + dLng] as L.LatLngExpression).reverse();
+  const base = ring.map(([lng, lat]) => [lat, lng] as [number, number]);
+  const shifted = ring.map(([lng, lat]) => [lat + dLat, lng + dLng] as [number, number]).reverse();
   return [...base, ...shifted];
 }
 
@@ -94,11 +95,12 @@ function makeUserIcon() {
 export function MapView() {
   const ref = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const shadowLayerRef = useRef<L.LayerGroup | null>(null);
+  const shadowCanvasRef = useRef<ShadowCanvasLayer | null>(null);
   const terraceLayerRef = useRef<L.MarkerClusterGroup | null>(null);
   const userLayerRef = useRef<L.LayerGroup | null>(null);
   const terraceMarkersRef = useRef<Map<number, L.Marker>>(new Map());
   const markerStatesRef = useRef<Map<number, number>>(new Map());
+  const clusterTimerRef = useRef<number>(0);
   const tileFallbackStepRef = useRef(0);
 
   const terrazas = useAppStore((s) => s.terrazas);
@@ -196,7 +198,11 @@ export function MapView() {
     hot.on('tileerror', () => setMapError('No se han podido descargar las teselas del mapa.'));
     ignTodo.addTo(map);
 
-    shadowLayerRef.current = L.layerGroup().addTo(map);
+    // Sombras: una sola capa de canvas (ver src/lib/shadowCanvas.ts). Antes eran
+    // hasta 1.400 polígonos con alfa que se sumaban y dejaban costuras.
+    const shadowLayer = new ShadowCanvasLayer({ pane: 'solmad-building-shadows' });
+    shadowLayer.addTo(map);
+    shadowCanvasRef.current = shadowLayer;
     huellaLayerRef.current = L.layerGroup().addTo(map);
     terraceLayerRef.current = L.markerClusterGroup({
       chunkedLoading: true,
@@ -226,7 +232,7 @@ export function MapView() {
       window.clearTimeout(resize);
       map.remove();
       mapRef.current = null;
-      shadowLayerRef.current = null;
+      shadowCanvasRef.current = null;
       huellaLayerRef.current = null;
       terraceLayerRef.current = null;
       userLayerRef.current = null;
@@ -237,53 +243,45 @@ export function MapView() {
 
   useEffect(() => {
     const map = mapRef.current;
-    const layer = shadowLayerRef.current;
+    const layer = shadowCanvasRef.current;
     if (!map || !layer) return;
 
     const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
-    const MAX_DRAW = isMobile ? 350 : 1400;
+    // Con un solo `fill()` por vista el coste es lineal y baratísimo: se puede
+    // dibujar la ciudad entera sin los recortes de antes (1.400 y 350 en móvil).
+    const MAX_DRAW = isMobile ? 2500 : 6000;
     const MIN_ZOOM_FOR_SHADOWS = isMobile ? 14 : 12;
     let rafId = 0;
-    let pending = false;
-    // Renderer canvas dedicado: mucho más fluido en móvil que SVG con cientos de polígonos
-    const canvasRenderer = L.canvas({ pane: 'solmad-building-shadows', padding: 0.2 });
 
     const doRender = () => {
-      pending = false;
-      layer.clearLayers();
-      if (buildings.length === 0) return;
-      if (map.getZoom() < MIN_ZOOM_FOR_SHADOWS) return;
+      rafId = 0;
+      if (buildings.length === 0 || map.getZoom() < MIN_ZOOM_FOR_SHADOWS) {
+        layer.setRings([]);
+        return;
+      }
       const center = map.getCenter();
       const { az, alt } = sunAt(selectedDate, center.lat, center.lng);
-      if (alt <= 1) return;
-
+      if (alt <= 1) {
+        layer.setRings([]);
+        return;
+      }
       const bounds = map.getBounds().pad(isMobile ? 0.10 : 0.30);
-      const visibleBuildings = buildings.filter((building) => ringTouchesBounds(building.ring, bounds)).slice(0, MAX_DRAW);
-      let drawn = 0;
-      for (const building of visibleBuildings) {
+      const rings: [number, number][][] = [];
+      for (const building of buildings) {
+        if (rings.length >= MAX_DRAW) break;
+        if (!ringTouchesBounds(building.ring, bounds)) continue;
         const poly = shadowLatLngs(building, az, alt);
         if (!poly) continue;
-        // Sombra más visible cuando el sol está bajo (sombra larga) y más
-        // translúcida al mediodía. Con las alturas reales del Ayto. la longitud
-        // de la sombra ahora es fiel: edificios altos proyectan más.
-        const opacity = Math.max(0.14, Math.min(0.38, 0.34 - alt / 180));
-        L.polygon(poly, {
-          renderer: canvasRenderer,
-          pane: 'solmad-building-shadows',
-          interactive: false,
-          stroke: true,
-          weight: 1,
-          color: '#1a2838',
-          fillColor: '#223044',
-          fillOpacity: opacity
-        }).setStyle({ opacity: Math.min(0.5, opacity + 0.1) }).addTo(layer);
-        drawn += 1;
+        rings.push(poly);
       }
+      // Una sola lámina: el alfa no se acumula donde se cruzan dos sombras. Más
+      // oscura cuanto más bajo está el sol, que es cuando la sombra informa.
+      const alpha = Math.max(0.16, Math.min(0.30, 0.30 - alt / 300));
+      layer.setRings(rings, { fill: `rgba(21,33,50,${alpha.toFixed(3)})` });
     };
 
     const schedule = () => {
-      if (pending) return;
-      pending = true;
+      if (rafId) return;
       rafId = window.requestAnimationFrame(doRender);
     };
 
@@ -310,18 +308,23 @@ export function MapView() {
       3: { fill: '#9aa3ad', opacity: 0.25, stroke: '#8a929c' },  // pendiente
     };
 
+    // posición de cada terraza en el array, una vez por render (antes se hacía
+    // `terrazas.indexOf()` dentro del bucle: hasta 500 × 6.202 comparaciones)
+    const posicion = new Map<number, number>();
+    terrazas.forEach((t, i) => posicion.set(t.id, i));
+
     const doRender = () => {
       layer.clearLayers();
       if (!huellas || map.getZoom() < HUELLA_ZOOM_MIN) return;
       const bounds = map.getBounds().pad(0.15);
       let drawn = 0;
       for (const terraza of terrazas) {
-        if (drawn >= 500) break;
+        if (drawn >= 400) break;
         const h = huellas[terraza.id];
         if (!h) continue;
-        if (!h.ring.some(([lng, lat]) => bounds.contains([lat, lng]))) continue;
-        // estado actual de esta terraza (por id)
-        const idx = terrazas.indexOf(terraza);
+        if (!ringTouchesBounds(h.ring, bounds)) continue;
+        const idx = posicion.get(terraza.id) ?? -1;
+        if (idx < 0) continue;
         const rawState = quickSun ? quickSun[idx] : 3;
         const state = rawState === 255 ? 3 : rawState;
         const c = colors[state] ?? colors[3];
@@ -393,7 +396,15 @@ export function MapView() {
       (marker.options as any).state = state;
       marker.setIcon(state === 1 ? sunIcon : state === -1 ? pendingIcon : shadowIcon);
     });
-    layer.refreshClusters();
+    // refreshClusters() recalcula los iconos de todos los clusters: con 6.202
+    // terrazas y actualizaciones por tandas, se llamaba decenas de veces seguidas.
+    let clusterTimer = clusterTimerRef.current;
+    if (clusterTimer) window.clearTimeout(clusterTimer);
+    clusterTimer = window.setTimeout(() => {
+      clusterTimerRef.current = 0;
+      layer.refreshClusters();
+    }, 400);
+    clusterTimerRef.current = clusterTimer;
   }, [terrazas, quickSun, sunIcon, shadowIcon, pendingIcon]);
 
   useEffect(() => {
