@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
-import { ShadowCanvasLayer } from '../lib/shadowCanvas';
+import { PolygonCanvasLayer } from '../lib/polygonCanvas';
 import SunCalc from 'suncalc';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet.markercluster';
@@ -37,24 +37,6 @@ function ringTouchesBounds(ring: BuildingPoly['ring'], bounds: L.LatLngBounds) {
   return ring.some(([lng, lat]) => bounds.contains([lat, lng]));
 }
 
-function shadowLatLngs(building: BuildingPoly, azDeg: number, altDeg: number): [number, number][] | null {
-  if (altDeg <= 1) return null;
-  const ring = building.ring;
-  if (ring.length < 3) return null;
-
-  const meanLat = ring.reduce((sum, [, lat]) => sum + lat, 0) / ring.length;
-  const az = (azDeg * Math.PI) / 180;
-  const alt = (altDeg * Math.PI) / 180;
-  const shadowLen = Math.min(180, Math.max(6, building.height / Math.tan(alt)));
-  const eastM = -Math.sin(az) * shadowLen;
-  const northM = -Math.cos(az) * shadowLen;
-  const dLat = northM / M_PER_DEG_LAT;
-  const dLng = eastM / mPerDegLng(meanLat);
-
-  const base = ring.map(([lng, lat]) => [lat, lng] as [number, number]);
-  const shifted = ring.map(([lng, lat]) => [lat + dLat, lng + dLng] as [number, number]).reverse();
-  return [...base, ...shifted];
-}
 
 function makeSunIcon() {
   return L.divIcon({
@@ -95,7 +77,6 @@ function makeUserIcon() {
 export function MapView() {
   const ref = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const shadowCanvasRef = useRef<ShadowCanvasLayer | null>(null);
   const terraceLayerRef = useRef<L.MarkerClusterGroup | null>(null);
   const userLayerRef = useRef<L.LayerGroup | null>(null);
   const terraceMarkersRef = useRef<Map<number, L.Marker>>(new Map());
@@ -116,7 +97,7 @@ export function MapView() {
 
   const [tilesLoaded, setTilesLoaded] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
-  const huellaLayerRef = useRef<L.LayerGroup | null>(null);
+  const huellaLayerRef = useRef<PolygonCanvasLayer | null>(null);
 
   const sunIcon = useMemo(() => makeSunIcon(), []);
   const shadowIcon = useMemo(() => makeShadowIcon(), []);
@@ -139,12 +120,11 @@ export function MapView() {
     mapRef.current = map;
     (window as any).__solmad_map = map;
 
-    map.createPane('solmad-building-shadows');
-    const shadowPane = map.getPane('solmad-building-shadows');
-    if (shadowPane) {
-      shadowPane.style.zIndex = '430';
-      // Forzar GPU compositing: alivia el "lag" al pan/zoom en móvil.
-      shadowPane.style.willChange = 'transform';
+    map.createPane('solmad-huellas');
+    const huellaPane = map.getPane('solmad-huellas');
+    if (huellaPane) {
+      huellaPane.style.zIndex = '440';
+      huellaPane.style.willChange = 'transform';
     }
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
@@ -198,12 +178,12 @@ export function MapView() {
     hot.on('tileerror', () => setMapError('No se han podido descargar las teselas del mapa.'));
     ignTodo.addTo(map);
 
-    // Sombras: una sola capa de canvas (ver src/lib/shadowCanvas.ts). Antes eran
-    // hasta 1.400 polígonos con alfa que se sumaban y dejaban costuras.
-    const shadowLayer = new ShadowCanvasLayer({ pane: 'solmad-building-shadows' });
-    shadowLayer.addTo(map);
-    shadowCanvasRef.current = shadowLayer;
-    huellaLayerRef.current = L.layerGroup().addTo(map);
+    // Marcas de suelo: la huella de cada terraza, pintada en un canvas (ver
+    // src/lib/polygonCanvas.ts). Las sombras de edificio ya no se dibujan: no
+    // aportaban y costaban 1.400 polígonos por cada movimiento del mapa.
+    const huellaLayer = new PolygonCanvasLayer({ pane: 'solmad-huellas' });
+    huellaLayer.addTo(map);
+    huellaLayerRef.current = huellaLayer;
     terraceLayerRef.current = L.markerClusterGroup({
       chunkedLoading: true,
       removeOutsideVisibleBounds: true,
@@ -232,7 +212,6 @@ export function MapView() {
       window.clearTimeout(resize);
       map.remove();
       mapRef.current = null;
-      shadowCanvasRef.current = null;
       huellaLayerRef.current = null;
       terraceLayerRef.current = null;
       userLayerRef.current = null;
@@ -241,105 +220,56 @@ export function MapView() {
     };
   }, []);
 
-  useEffect(() => {
-    const map = mapRef.current;
-    const layer = shadowCanvasRef.current;
-    if (!map || !layer) return;
 
-    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
-    // Con un solo `fill()` por vista el coste es lineal y baratísimo: se puede
-    // dibujar la ciudad entera sin los recortes de antes (1.400 y 350 en móvil).
-    const MAX_DRAW = isMobile ? 2500 : 6000;
-    const MIN_ZOOM_FOR_SHADOWS = isMobile ? 14 : 12;
-    let rafId = 0;
-
-    const doRender = () => {
-      rafId = 0;
-      if (buildings.length === 0 || map.getZoom() < MIN_ZOOM_FOR_SHADOWS) {
-        layer.setRings([]);
-        return;
-      }
-      const center = map.getCenter();
-      const { az, alt } = sunAt(selectedDate, center.lat, center.lng);
-      if (alt <= 1) {
-        layer.setRings([]);
-        return;
-      }
-      const bounds = map.getBounds().pad(isMobile ? 0.10 : 0.30);
-      const rings: [number, number][][] = [];
-      for (const building of buildings) {
-        if (rings.length >= MAX_DRAW) break;
-        if (!ringTouchesBounds(building.ring, bounds)) continue;
-        const poly = shadowLatLngs(building, az, alt);
-        if (!poly) continue;
-        rings.push(poly);
-      }
-      // Una sola lámina: el alfa no se acumula donde se cruzan dos sombras. Más
-      // oscura cuanto más bajo está el sol, que es cuando la sombra informa.
-      const alpha = Math.max(0.16, Math.min(0.30, 0.30 - alt / 300));
-      layer.setRings(rings, { fill: `rgba(21,33,50,${alpha.toFixed(3)})` });
-    };
-
-    const schedule = () => {
-      if (rafId) return;
-      rafId = window.requestAnimationFrame(doRender);
-    };
-
-    schedule();
-    map.on('moveend zoomend', schedule);
-    return () => {
-      map.off('moveend zoomend', schedule);
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
-  }, [buildings, selectedDate]);
-
-  // HUELLAS (fase 1): rectangulos de terraza sobre la acera, coloreados por
-  // estado solar. Solo en zoom de acera (>=16) para no saturar la vista ciudad.
+  // MARCAS DE SUELO: la huella de la terraza sobre la acera, coloreada por
+  // estado solar. Se pintan en un canvas —una pasada por estado— en vez de con
+  // 400 objetos L.polygon: esto es información de suelo, no geometría.
   useEffect(() => {
     const map = mapRef.current;
     const layer = huellaLayerRef.current;
     if (!map || !layer) return;
 
-    const HUELLA_ZOOM_MIN = 15;
-    const colors: Record<number, { fill: string; opacity: number; stroke: string }> = {
-      0: { fill: '#6b7a8f', opacity: 0.35, stroke: '#55606e' },  // sombra
-      1: { fill: '#f5b942', opacity: 0.55, stroke: '#d99a1c' },  // sol
-      2: { fill: '#3a4453', opacity: 0.30, stroke: '#2e3644' },  // noche
-      3: { fill: '#9aa3ad', opacity: 0.25, stroke: '#8a929c' },  // pendiente
+    const HUELLA_ZOOM_MIN = 14;
+    const MAX_HUELLAS = 2500;
+    const estilos: Record<number, { fill: string; stroke: string }> = {
+      0: { fill: 'rgba(107,122,143,0.42)', stroke: 'rgba(85,96,110,0.70)' }, // sombra
+      1: { fill: 'rgba(245,185,66,0.68)', stroke: 'rgba(217,154,28,0.85)' }, // sol
+      2: { fill: 'rgba(58,68,83,0.34)', stroke: 'rgba(46,54,68,0.65)' }, // noche
+      3: { fill: 'rgba(154,163,173,0.30)', stroke: 'rgba(138,146,156,0.60)' } // sin dato
     };
-
-    // posición de cada terraza en el array, una vez por render (antes se hacía
-    // `terrazas.indexOf()` dentro del bucle: hasta 500 × 6.202 comparaciones)
+    // posición de cada terraza en el array, una vez (antes se hacía indexOf
+    // dentro del bucle: hasta 500 x 6.202 comparaciones por vista)
     const posicion = new Map<number, number>();
     terrazas.forEach((t, i) => posicion.set(t.id, i));
 
     const doRender = () => {
-      layer.clearLayers();
-      if (!huellas || map.getZoom() < HUELLA_ZOOM_MIN) return;
+      if (!huellas || map.getZoom() < HUELLA_ZOOM_MIN) {
+        layer.setGroups([]);
+        return;
+      }
       const bounds = map.getBounds().pad(0.15);
-      let drawn = 0;
+      const porEstado: [number, number][][][] = [[], [], [], []];
+      let dibujadas = 0;
       for (const terraza of terrazas) {
-        if (drawn >= 400) break;
+        if (dibujadas >= MAX_HUELLAS) break;
         const h = huellas[terraza.id];
         if (!h) continue;
         if (!ringTouchesBounds(h.ring, bounds)) continue;
         const idx = posicion.get(terraza.id) ?? -1;
         if (idx < 0) continue;
-        const rawState = quickSun ? quickSun[idx] : 3;
-        const state = rawState === 255 ? 3 : rawState;
-        const c = colors[state] ?? colors[3];
-        L.polygon(h.ring.map(([lng, lat]) => [lat, lng] as L.LatLngExpression), {
-          color: c.stroke,
-          weight: 1,
-          fillColor: c.fill,
-          fillOpacity: c.opacity,
-          interactive: true,
-          bubblingMouseEvents: false
-        })
-          .on('click', () => setSelectedId(terraza.id))
-          .addTo(layer);
-        drawn++;
+        const rawState = quickSun ? quickSun[idx] : 255;
+        const state = rawState === 255 || rawState === 3 ? 3 : rawState;
+        porEstado[state].push(h.ring.map(([lng, lat]) => [lat, lng] as [number, number]));
+        dibujadas++;
       }
+      layer.setGroups(
+        [0, 1, 2, 3].map((e) => ({
+          rings: porEstado[e],
+          fill: estilos[e].fill,
+          stroke: estilos[e].stroke,
+          lineWidth: 1
+        }))
+      );
     };
 
     let rafId = 0;
@@ -353,7 +283,7 @@ export function MapView() {
       map.off('moveend zoomend', schedule);
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [huellas, terrazas, quickSun, setSelectedId]);
+  }, [huellas, terrazas, quickSun]);
 
   useEffect(() => {
     const layer = terraceLayerRef.current;

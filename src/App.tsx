@@ -289,6 +289,11 @@ export function App() {
           .catch((err) => console.warn('[solmad] No se pudo reindexar edificios:', err));
       };
       try {
+        // Los edificios no están en el camino crítico del primer pintado: la
+        // matriz del día ya da el color de las 6.202 terrazas. Se espera a que
+        // el mapa esté pintado antes de disparar teselas y reindexado.
+        await new Promise((r) => window.setTimeout(r, 900));
+        if (seq !== buildingSeqRef.current) return;
         const fetched = await fetchBuildings([south, west, north, east], {
           signal: cancelToken,
           onSource: (src) => { if (src === 'estatico') fuenteEstatica = true; },
